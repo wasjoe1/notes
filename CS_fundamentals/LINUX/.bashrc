@@ -22,10 +22,15 @@ alias deact='deactivate'
 alias dact='dact && act' # deactivate & activate env
 alias dvact='dact && vact' # deactivate & activate venv
 
-# bashrc
-alias srcbrc='source ~/.bashrc'
-alias vimbrc='vim ~/.bashrc'
-alias codebrc='code ~/.bashrc'
+# bashrc / zshrc
+if [ -n "$ZSH_VERSION" ]; then
+	alias srcbrc='source ~/.zshrc'
+elif [ -n "$BASH_VERSION" ]; then
+	alias srcbrc='source ~/.bashrc'
+fi
+# .bashrc/ .zshrc sources this .bashrc file
+alias vimbrc='vim /Users/joe/Desktop/DEV_GRIND/notes/CS_fundamentals/LINUX/.bashrc'
+alias codebrc='code /Users/joe/Desktop/DEV_GRIND/notes/CS_fundamentals/LINUX/.bashrc'
 
 # notes
 alias codenotes='code /Users/joechua/Desktop/DEV/notes'
@@ -170,7 +175,7 @@ gpr() { # new command that lets me rebase current branch
   git pull --rebase origin "$m_branch"
 }
 
-# Checks if its an interactive shell, then print
+# Checks if its an interactive shell, then print the string if it reaches this point
 if [[ $- == *i* ]]; then
 	echo "./bashrc was sourced"
 fi
