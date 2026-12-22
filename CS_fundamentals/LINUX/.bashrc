@@ -175,6 +175,9 @@ gpr() { # new command that lets me rebase current branch
   git pull --rebase origin "$m_branch"
 }
 
+# herdr settings
+alias herdrsettings='code ~/.config/herdr/config.toml'
+
 # Checks if its an interactive shell, then print the string if it reaches this point
 if [[ $- == *i* ]]; then
 	echo "./bashrc was sourced"

@@ -332,3 +332,8 @@ separate commands:
 - v verbose => makes tar print out each file/ folder name add / extracted from the archive
 - x extract
 - f filename that follows
+
+# herdr
+list all current herdr sessions: `herdr session list`
+edit herdr configs: `~/.config/herdr/config.toml`
+reload configs after editing them: `herdr server reload-config`

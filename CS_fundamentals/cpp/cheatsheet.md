@@ -1,4 +1,27 @@
 # -------------------------------------------------------------------------------------------------
+# Good coding practices
+- preventing narrowing type conversions
+    - `int i (0.2)` or `int i = 0.2` => compiles silently & drops the `.2`
+    - brace initialization: `int i {}` => prevents narrowing conversaions at compile time
+- AAA style (almost always auto)
+    - prevents accidental type mismatches => let the compiler decide the most compatible types
+    - shorter than spelling out namespaces
+- pre-increment vs post-increment
+    post-increment(i++) - returns old copy (while internal pointer increases)
+    pre-increment(++i) - returns current incremented variable (no copy)
+    post-increment(i++): old value used
+    Iterator operator++(int) {
+        Iterator temp = *this;
+        ++(*this);
+        return temp;
+    }
+    pre-increment(++i): value incremented before being used
+    Iterator& operator++() {
+        *this = *this + 1;
+        return *this;
+    }
+
+# -------------------------------------------------------------------------------------------------
 # C++ CONCEPTS
 # array<n>
 - array<n> requires n to be compile-time known constant => cant be a runtime const int value
@@ -146,9 +169,20 @@
 
 # std::unordered_map
 - find if key exists
-    it = map.find(key);
+    ```cpp
+    #include <unordered_map>
+    std::unordered_map<int, int> map = {{2, 0}, {7, 1}};
+
+    // C++ 11 - 17
+    auto it = map.find(key);
     if (it == map.end()) { return; } // couldnt find the key in map
     auto& val = it->second; // val is a struct with price & it
+    
+    // c++ 20, 23
+    if (map.contains(2)) {
+        // key exists
+    }
+    ```
 - storing iterators
     - unordered_map<string, list<L3Order>::iterator>
     - generally dont store raw ptr because unsure if its safe to dereference + no next & prev ptrs
@@ -194,6 +228,20 @@ set<int> s = {5, 3, 2,  5}
     for (size_t i{}; i < v.size(); ++i) // 2
     for (auto i{0uz}; i < v.size(); ++i) // 3
     for (auto i{v.size()}; i-- > 0;) // 4
+    1. (avoid) compares signed `int` with unsigned `size_t` => triggers compiler warnings + int overflow on large vectors
+    2. (best for c++11-c++20) matches `.size()`'s exact type + brace initialization `{}` to prevent narrowing type conversion + ++i 
+    3. (best for >c++23) AAA style adding uz literal suffix
+    4. most efficient
+        - checking against 0 is very quick; check against zero flag (ZF)
+        - when CPU executes a arithmetic insn (i.e. subtracting 1), CPU auto updates HW flags in the status register (include ZF)
+        - no CMP insn needed:
+        comparing against non-0 number:
+            - ADD i, 1
+            - CMP i, 10
+            - JL loop_start (jump if less than)
+        comparing against 0:
+            - DEC i (decrement i)
+            - JNZ loop_start (jump directly if not 0)
 
 # sort
 vector<int> v = {1, 2, 3 ...}
