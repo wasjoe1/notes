@@ -468,8 +468,38 @@ What happens when the server goes off:
 
 5. In the router's settings, reserve 192.168.1.231 for this laptop (DHCP reservation), so its IP doesn't change after a reboot.
 
-6. The server is a laptop, so closing the lid can put it to sleep = same as being off.
-To keep it awake: set `HandleLidSwitch=ignore` in /etc/systemd/logind.conf, then reboot.
+6. The server is a laptop, so closing the lid puts it to sleep = same as being off (no SSH, no NFS).
+To keep it on, in low power, with the lid closed:
+
+a. Ignore the lid
+```bash
+sudo mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' | sudo tee /etc/systemd/logind.conf.d/lid.conf
+sudo systemctl kill -s HUP systemd-logind
+```
+[sudo needed] writes a system-owned config file. `HUP` = logind re-reads its config, no reboot or logout needed
+
+b. Don't sleep when idle on battery (done 2026-12-23)
+`gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'`
+[NO sudo] was: suspend after 15 min. On the charger it was already off
+
+c. Low power (done 2026-12-23)
+```bash
+powerprofilesctl set power-saver                          # slower CPU, less power (was: balanced)
+gsettings set org.gnome.desktop.session idle-delay 300    # screen off after 5 min (was: 0 = never)
+```
+[NO sudo] SSH + NFS keep working with the screen off or locked
+
+d. Check
+```bash
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch   # ✅ s "ignore"
+powerprofilesctl get                                      # ✅ power-saver
+```
+Then close the lid, wait 1-2 min, and from the Mac: `ssh joe@100.90.200.53` + `ls ~/nfs`
+
+- keep it plugged in: with sleep off, it runs until the battery is empty
+- needs airflow: don't put it in a bag while it's on
+- undo a: `sudo rm /etc/systemd/logind.conf.d/lid.conf`, then the `HUP` line again
 
 ## 7.2 Mac: mount automatically when the folder is opened (autofs)
 
