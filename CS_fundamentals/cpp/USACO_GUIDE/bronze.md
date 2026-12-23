@@ -71,7 +71,9 @@ for (auto i{v.size()}; i-- > 0;) // 4
 ```
 
 *(3)
-2. need to value-initialize i, if not it will contain garbage value
+1. `int i = 0` is bad because u are comparing `size_t` an unsigned type with a signed type => if i was negative, it will convert into a huge unsigned number (wrap)
+    - actly its a style preference whether u want to use brace initialization or copy initialization => they are the same for primitive types
+2. need to value-initialize i, if not it will contain garbage value => `size_t i{};` 0-initializes i via value initialization
 3. `uz` is a suffix which tells the compiler that the literal `0` is of type `size_t`, so u can just auto it
 4. 2 main advantages: avoid int underflow && speed + MEM optimization
 - speed + MEM optimization

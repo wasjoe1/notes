@@ -59,6 +59,38 @@
 - comparing `int` with `long long`
     => is allowed becoz of _implicit type promotion_ => int auto converted to long long
 
+* narrowing conversions -> occurs when u put value into a data type that is too small to handle it / cant represent it well
+    i.e. `int x = 3.14 // returns 3`
+        `char a = 300; // max char num is 127`
+
+## max / min values
+#include <limits>
+- std::numeric_limits<T>::max(); => returns the actual largest possible value that type T can handle
+- std::numeric_limits<T>::min();
+
+_infinity_
+- std::numeric_limits<double>::infinity() => returns a real `inf`
+    - std::numeric_limits<double>::infinity() > std::numeric_limits<double>::max();  // true
+* integer types have no infinity representation (theres no way to represent infinity using bits) => double has a way to represent infinity in bits (IEEE 754 floating point concept)
+    - std::numeric_limits<float>::has_infinity; // true
+    - std::numeric_limits<int>::has_infinity; // false
+
+# helper functions
+- max & min
+    - numbers
+        `#include <algorithm>`
+        - `std::min(num_a, num_b);` => returns min between the 2
+        - `std::max(num_a, num_b);` => returns max between the 2
+        - `auto result = std::minmax(num_a, num_b)` => returns both min & max at the same time; as a pair => `result.first // smaller` & `result.second // larger`
+            or just unpack `auto [smaller, larger] = std::minmax(num_a, num_b)`
+    - container
+        `#include <algorithm>`
+        `auto it = std::min_element(v.begin(), v.end());` => `int smallest = *it;` => plain vector iterator `std::vector<int>::iterator`
+        `auto it = std::max_element(v.begin(), v.end());` => `int largest = *it;`
+        => to find index: `size_t index = std::distance(v.begin(), it);`
+- sort
+
+
 # rounding error
 - always
     _correct_
@@ -242,6 +274,9 @@ set<int> s = {5, 3, 2,  5}
         comparing against 0:
             - DEC i (decrement i)
             - JNZ loop_start (jump directly if not 0)
+
+* from day 1 (c++98), primitive types never creates a temp when doing _copy-initialization_ (i.e. `int x = 0;`)
+    => behaves the same as direct initialization (`int i(0);`)
 
 # sort
 vector<int> v = {1, 2, 3 ...}

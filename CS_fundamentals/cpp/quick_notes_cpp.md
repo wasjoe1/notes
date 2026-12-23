@@ -12,6 +12,14 @@ Below are unorganised notes taken while learning cpp which i have yet to categor
 # -------------------------------------------------------------------------------------------------
 # things to keep in mind
 
+## coding notes
+- use auto for v long types, & const when u dont intend to change it
+    `const auto &h_func = hash_functions_[i];`
+- for `uint32_t`, etc. types, they dont get auto-ed correctly => this is only for `size_t` types
+    `for (uint32_t i{0}; i < depth_; ++i)` vs   => cant use auto (unless u use a uint32_t int literal)
+    `for (auto i{}; i < v.size(); ++i)` => can use auto
+
+## conceptual notes
 - setup
     - cmake - meta build system
     - cmake --preset => runs cmake to read CMakePresets.json & passes values into CMakeLists.txt to create the build files for the build system
@@ -44,6 +52,430 @@ Below are unorganised notes taken while learning cpp which i have yet to categor
 - GTest + ctest
 
 # -------------------------------------------------------------------------------------------------
+# -------------------------------------------------------------------------------------------------
+# lambda functions + unqualified member variables
+- unqualified member variable - class member variable accessed by its name alone, without explicit class name or obj prefix
+    * qualified means providing explicit context/ scope to tell the compiler where to look for an identifier
+
+```cpp
+inline auto HashFunction(size_t seed) -> std::function<size_t(const KeyType &)> {
+    return [seed, this](const KeyType &item) -> size_t {
+        auto h1 = std::hash<KeyType>{}(item);
+        auto h2 = bustub::HashUtil::CombineHashes(seed, SEED_BASE);
+        return bustub::HashUtil::CombineHashes(h1, h2) % width_;
+    };
+}
+```
+- inside non-static function where lambda captures `this`, an unqualified reference to a member variable is implcitly this->member
+- compiler checks if this is a member of the enclosing class & finds that via the captured this ptr
+
+# -------------------------------------------------------------------------------------------------
+# fill constructor error
+
+`mat_(depth_, std::vector<std::atomic<uint32_t>>(width_, 0))`
+- `mat_` copy-constructs the vector `std::vector<std::atomic<uint32_t>>(width_, 0)`, depth_ times
+- but copying that vector means copying `std::atomic<uint32_t>` depth_ times as well
+- std::atomic's copy constructor is explicitly deleted HENCE we are faced with a compiler error
+# -------------------------------------------------------------------------------------------------
+# noexcept
+
+* doesnt act as a magical shiled that prevents errors.
+    - if exception is thrown insdie a noexcept function
+    - exception tries to leave the noexcept function to find a `catch` block
+    - runtime detects that a function which promised never to throw has broken its promise
+    - runtime bypasses standard cleanup & calls std::terminate() => crash program instantly
+
+    * why then do we still do this if it crashes anyways?
+        - an unhandled exception triggers stack unwinding, tears down local objs 1 by 1 looking for catch blcok
+        - if critical function(i.e. destructor / move constructor) throws an exception
+        - the program's MEM becomes corrupted
+        - program might not crash immediately & continue running with broken MEM
+
+1. move constructors & assignments
+    - std lib containers (i.e. `vector`) rely on `noexcept` to safely optimize performance
+    - if std::vector needs to resize, it wants to _move_ elements to new MEM block (not copy) => faster
+    - needs a safe _move_ with *strong exception safety guarantee*
+    - move ops is marked `noexcept`
+2. destructors
+    - destructors called automatically during stack unwinding,
+    - should not throw another exception while program is already processing an active exception
+    - `noexcept` ensures cleanup code never triggers a secondary unhandled exception that will cause a crash on the app
+3. conversion operators
+    - i.e. `operator bool()` ensures that changing a type behaves like primitive type cast
+
+
+# -------------------------------------------------------------------------------------------------
+# move assignment & outer assignment
+```cpp
+CountMinSketch<int> dest;
+CountMinSketch<int> src;
+dest = std::move(src);
+```
+- no allocation or temp objs are created when `return *this` executes
+- when `return *this` is called, u are actly returning dest object itself by reference, not a copy or temp clone
+    => dest already had space allocated
+    => when move happens, memory pointers are re-assigned in-place (no temp created)
+    => function return type is a reference (`CountMinSketch&`), compiler evals this as "pass back the MEM address of the obj we just modified"
+- why `return *this`?
+    - this allows for _assignment chaining_
+    - i.e. `cms3 = dest = std::move(src);`
+    - `dest = std::move(src);` returns direct reference to dest => `cms3 = dest`
+    - eventually triggers copy constructor
+- what if return type is `CountMinSketch` instead of `CountMinSketch&`?
+    - 2 copies will be done instead of just 1
+    - return slot would have an entire new `CountMinSketch` obj instead of just a pointer (copy constructor was inboked to store a copy of it in the return slot)
+    - 2nd copy comes from copying the object from return slot into the variable's slot
+
+# -------------------------------------------------------------------------------------------------
+# std::atomic<T>
+- template class that wraps a value & guarantees that all read & write ops are atomic (no other threads can partially update state)
+- properties:
+    - explicitly deleted COPY constructor/ assignment operator => compiler error if u try to do copy
+    - MOVE constructor/ assignment not explicitly deleted BUT is implicitly delted
+
+- example:
+    ```cpp
+    #inlcude <atomic>
+    std::atomic<int> counter{0};
+    counter.fetch_add(1); // safely increment without using mutex
+    int current_val = couinter.load();  // safely read value
+    ```
+- under the hood:
+    * DOESNT use mutex mostly
+    1. HW CPU support _(provided by CPU)_
+        - modern processors have built-in insns to read & write MEM atomically
+        - compiler translates C++ code into those machien insns
+            - atomic read/ write: CPUs naturally read & write word-sized data types => prevents seeing a half-written value
+            - RMW(read-modify-write) ops: `counter++` - i.e. `LOCK XADD` on x86 processors OR `LDREX` / `STREX` on ARM
+    2. bus lock / cache coherency _(provided by CPU)_
+        - lock cache line => much faster (in ns) vs SW mutex (takes ms)
+        - i.e. core 1 wants to perform atomic op, where address is in *Shared (S)* state across core 1 & 2
+            - core 1 cant just change its value
+            - core 1 sends HW signal across _internal CPU interconnect_ saying it claims exclusive ownership of address X
+            - core 2 hears this signal & immediately changes its state of that line in L1/L2 cache to *Invalid(I)*
+            - core 1 locks & upgrades cache line from *Shared(S)* to *Modified (M)* or *Exclusive (E)*
+            - this way, it will be a atomic operation
+
+            * interval CPU interconnect vs traditional bus
+                => bus was a single shared wire between cores (FSB front side bus)
+                => bus has to broadcast msg across entire bus
+                => only 1 core can use bus at 1 time
+                => modern internal CPU interconnect uses custom internal network topologies (typically ring bus, mesh, infinity fabric etc.)
+                => mutliple communications between cores
+    3. using a lock _(exception)_
+        * std::atomic can wrap almost any user-defined type BUT CPU can only perform HW level atomics (1. above) on data that fits its registers (typically < 8 bytes)
+            => a large struct will not be able to do 1.
+        ```cpp
+        struct LargeData {
+            int array[100];
+        };
+        std::atomic<LargeData> atomic_large; // likely use internal lock!
+        if (atomic_large.is_lock_free()) {
+            // can check that it runs lock free, no mutex if this is true!
+        }
+        ```
+            
+## if u want to copy value from 1 atomic store to another
+```cpp
+std::atomic<int> stc{10}
+std::atomic<int> dest;
+// dest = src; // XX WRONG XX
+dest.store(src.load()); // explicitly do a load then store
+```
+* why? its because they are 2 different variables with 2 diff memory addresses.
+    => can typically occupy 2 different cachelines
+    => doesnt make it an atomic op anymore
+
+## moving a vector of 
+
+# -------------------------------------------------------------------------------------------------
+# atomic operations & synchronization
+
+* the following are "user-space atomic instructions" / "atomic CPU instructions"
+    - part of CPU's normal instruction set at wtv privelege level
+    - not syscalls
+    - no context switch; pure user level code that calls machine instruction, interacts with HW
+
+## synchronization
+- [strictest] (default) `std::memory_order_seq_cst` - enforces a globally agreed ordering, for all seq_cst atomic ops across all threads
+    - can be VERY slow due to global ordering
+    - stands for sequential consistency 
+- atomic write, creates 1 directional `write -> read`
+    std::memory_order_release - (on stores) write data first, then "release"
+    std::memory_order_acquire -(on loads) acquire first, then "loads"
+    ```cpp
+    int data = 0;
+    std::atomic<bool> ready{false};
+    // thread A
+    data = 42;
+    ready.store(true, std::memroy_order_release);
+
+    // thread B
+    if (ready.load(std::memory_order_acquire)) { cout << data; }
+    // * this ensures data is written first, then only after lock is release
+    // * however no guarantee => basically cout << data could be skipped if ready != true yet
+    ```
+- [least strict] `std::memory_order_relaxed` - no ordering guarantees, just plain atomicity
+
+## atomicity: `compare_exchange`, `.fetch_add()` & `.load()`
+- `compare_exchange_strong` - compares curr_val w expected_val, & swaps if equal (guaranteed)
+- `compare_exchange_weak` - compares curr_val w expected_val, & swaps if equal (not guaranteed)
+- `.fetch_add()` - adds val to variable, returns old_val
+- `.load()` - returns curr val of atomic variable
+
+```cpp
+// pure .load()
+std::atomic<uint32_t> count{0}; // initialize count var with 0
+uint32_t snapshot = count.load(std::memory_order_relaxed);
+cout << "LoadExample: snapshot = " << snapshot << "\n";
+// uint32_t snapshot2 = count; // technically this goes through implicit conversion & works as well
+
+// .fetch_add()
+std::atomic<uint32_t> counter{0};
+std::vector<std::thread> threads;
+for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&counter]() {
+        for (int i =0; i < 1000; ++i) {
+            counter.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+}
+for (auto &th : threads) th.join();
+cout << count.load() << "\n"; // guaranteed 4000
+
+// compare_exchange_weak
+std::atomic<uint32_t> count{0};
+std::vector<std::thread> threads;
+for (int t=0; t < 4; ++t) {
+    uint32_t old_val = counter.load(std::memory_order_relaxed);
+    uint32_t new_val;
+    do {
+        new_val = old_val + 1;
+    } while (!counter.compare_exchange_weak(old_val, new_val, std::memory_order_relaxed))
+    // if counter.compare_exchange_weak(...) returns false, counter will be set to old valv
+}
+// * atomic primitives (compare_exchange_strong/weak) are implemented as load-linked/sotre-conditional(LL/SC) pair
+// => store-conditional part can fail even when value genuinely matches
+// => strong -> will internally retry the LL/SC pair to ensure that the new_val is written when old_val genuinely matches
+// => weak -> might fail even when val genuinely matches
+// * in a loop, weak is preferred since a failure case already retries
+
+// compare_exchange_strong => same code, just with strong guarantees
+std::atomic<uint32_t> count{0};
+std::vector<std::thread> threads;
+for (int t=0; t < 4; ++t) {
+    uint32_t old_val = counter.load(std::memory_order_relaxed);
+    uint32_t new_val;
+    do {
+        new_val = old_val + 1;
+    } while (!counter.compare_exchange_strong(old_val, new_val, std::memory_order_relaxed))
+    // if counter.compare_exchange_strong(...) returns false, counter will be set to old valv
+}
+```
+
+* pure addition: in cases where u just need to add `n` to the current value, fetch_add(n) is preferred
+    - ez to read, less code
+    - on x86 compiles to 1 atomic-add instruction(LOCK XADD) rather than a loop
+
+# -------------------------------------------------------------------------------------------------
+# for loops
+- for `uint32_t`, etc. types, they dont get auto-ed correctly => this is only for `size_t` types
+    `for (uint32_t i{0}; i < depth_; ++i)` vs   => cant use auto (unless u use a uint32_t int literal)
+    `for (auto i{}; i < v.size(); ++i)` => can use auto
+# -------------------------------------------------------------------------------------------------
+# explicit
+* matters for constructors taking 1 param only (2 or more not as much)
+- c++ can convert param's type into class type IF class construction takes 1 param
+    - when fn takes in custom class type, compiler looks for constructors that can take in primitive types as args
+    - bad: can hide logical bugs
+    - soln: use `explicit` keyword on the class constructor => prevents implicit conversion
+
+```c++
+// BAD E.G.
+class Wallet {
+public:
+    int  dollars;
+    Wallet(int amount) : dollars(amount) {}
+    Wallet(int n_cards, int amount) : n_cards(n_cards), dollars(amount) {}
+}
+void printWallet(Wallet w) { cout << "wallet has: " << w.dollars <<" dollars.\n"; }
+
+Wallet myWallet(50); // normal construction
+printWallet(100); // implicit conversion
+printWallet({3, 100}); // implicit conversion (via brace initialization from C++11)
+
+// GOOD E.G.
+class Wallet {
+public:
+    int  dollars;
+    explicit Wallet(int amount) : dollars(amount) {}
+    // Wallet(int n_cards, int amount) : n_cards(n_cards), dollars(amount) {} // need to guard this too else implicit conversion is allowed
+    explicit Wallet(int n_cards, int amount) : n_cards(n_cards), dollars(amount) {}
+}
+void printWallet(Wallet w) { cout << "wallet has: " << w.dollars <<" dollars.\n"; }
+
+Wallet myWallet(50); // normal construction
+// printWallet(100); // implicit conversion => COMPILER ERROR
+// printWallet({3, 100}); // implicit conversion => COMPILER ERROR
+```
+
+
+# -------------------------------------------------------------------------------------------------
+# constructors & assignments
+- rule of 5 - if any of 5 special member fn is deleted / defined, u need to explicitly define/ delete all 5
+- if a member variable is non-copyable, compiler deletes the automatic copy constructor for parent class
+
+## Compiler _special member generation_ rule
+- there are 6 special member functions that compiler auto generates for a class => declaring 1 function can implicitly suppress / change generation rules for others
+    (default constructor, destructor, copy constructor + assignment, move constructor + assignment)
+
+0. if no user-declared function
+    - all auto generated
+
+1. if constructor/ destructor declared
+    default constructor: suppressed (if user-defined constructor exists)
+    destructor: generated (unless user-defined destructor)
+    copy assignment / constructor: 
+    move assignment / constructor: 
+
+2. if copy operation (copy constructor/ assignment)
+    default constructor: suppressed (if user-defined constructor exists)
+    destructor: generated (unless user-defined destructor)
+    copy assignment / constructor: 
+    move assignment / constructor: 
+
+3. if move operation (move constructor/ assignment)
+    default constructor: suppressed (if user-defined constructor exists)
+    destructor: generated (unless user-defined destructor)
+    copy assignment / constructor: 
+    move assignment / constructor: 
+
+* suppressed means not auto generated, but needs a user to define
+* deprecated copy (refer to below)
+
+## deprecated copy [delete-same-MEM]
+- copy ops are deprecated if destructor declared BECOZ compiler still auto generates them, but doing so its a *dangerous obsolete language design flaw*
+- why bad?
+    - the point of a destructor means that u are maanging a resource (like raw MEM via pointer) manually
+    - if no copy ops declared, a shallw copy is generated (just copies the pointer address)
+- example:
+    ```cpp
+    class BadClass {
+        int* data;
+    public: 
+        BadClass() { data = new int(42); }
+        ~BadClass() { delete data; } // custome destructor causing "deprecated copy" ops
+        
+        // NOTE: copy constructor not declared, compiler implicitly generates them
+    }
+    void main () {
+        BadClass obj1;
+        BadClass obj2 = obj1; // copy op assignment
+
+        // when main() ends, obj2's data is deleted, but obj1's destructor also runs after & tries to delete the same MEM
+    }
+    ```
+
+=> might be wondering what happens when we just dont declare destructor [MEM-leak]
+```cpp
+class RandomClass {
+public:
+    int* data;
+    RandomClass(int x, int y) {
+        data = new int(x + y); // allocs mem on the heap
+    }
+    // no custom destructor
+}
+void myFunction() {
+    RandomClass a{1,2};
+    RandomClass b = a; // compiler copies the ptr address
+}
+```
+- obj b goes out of scope, compiler's implicit destructor runs
+- data is a raw ptr, nth is done => only the ptr variable disappears, but value in heap MEM still exists
+- obj a goes out of scope, same thing happens
+- new int is trapped in heap forever
+
+=> what if we dont declare destructor, BUT insdie uses a smart ptr? [Compiler-error]
+- std::unique_ptr cannot be copied (copy constructor explicitly deleted)
+- because RandomClass contains a member variable that cant be copied, compiler deletes the automatic copy constructor for RandomClass entirely
+    * if member variable is non-copyable, parent class will delete auto-generated copy constructor
+```c++
+#include <memory>
+class RandomClass {
+public:
+    std::unique_ptr<int> data;
+    RandomClass(int x, int y) {
+        data =std::make_unique<int>(x + y);
+    }
+}
+void myFunction() {
+    RandomClass a{1,2};
+    RandomClass b = a; // compile time error => not copyable
+}
+```
+
+=> what if we dont declare destructor, BUT insdie uses a shared ptr? [runs-ok]
+- at end of function, b is destroyed, implicit destructor triggers std;:shared_ptr's destructor => ref count decreases from 2 to 1
+- obj a is destroyed, destructor decrements the ref count from 1 to 0
+- when count is 0, sstd::shared_ptr auto deletes the heap obj => no leak, no crash
+- 
+```cpp
+#include <memory>
+class RandomClass {
+public:
+    std::shared_ptr<int> data;
+    RandomClass(int x, int y) {
+        data = std::make_shared<int>(x+y);
+    }
+};
+void myFunction() {
+    RandomClass a{1,2};
+    RandomClass b=a; // ok, ref count updates to 2
+}
+```
+
+* remember: control block contains _Ref count_ + _managed obj_
+    - entire control block contained on the heap
+    - all shared pointers look at the same control block
+    - *shared_ptr* stores 2 raw ptrs => ptr to control block + ptr to managed obj => can immediately access value when ref count not needed
+* implicit destructor auto calls destructor of every member obj
+```cpp
+~RandomClass() {
+    data.~shared_ptr();
+}
+```
+
+## default initialization vs value initialization + default constructors
+default initialization vs value initialization
+  `T obj;`                | `T obj{};` or `T()`
+- garbage value           | - 0-initialized         => primitive types
+- default constructor     | - default constructor   => custom class w DC
+- leaves primitive members| - recursively 0-inits   => custom class wo DC
+  uninitialized           |   primitive values
+- compiler error          | - compiler error        => custom class w deleted DC
+
+* a deleted DC forces u to always input args when initializing class
+
+## move only types
+- delete default constructor, copy constructor, copy assignment
+- define move constructor & move assignment
+```c++
+template <typename KeyType>
+class CountMinSketch {
+ public:
+  explicit CountMinSketch(uint32_t width, uint32_t depth);
+
+  CountMinSketch() = delete;                                            // Default constructor deleted
+  CountMinSketch(const CountMinSketch &) = delete;                      // Copy constructor deleted
+  auto operator=(const CountMinSketch &) -> CountMinSketch & = delete;  // Copy assignment deleted
+
+  CountMinSketch(CountMinSketch &&other) noexcept;                      // Move constructor
+  auto operator=(CountMinSketch &&other) noexcept -> CountMinSketch &;  // Move assignment
+  ...
+}
+```
+
 # -------------------------------------------------------------------------------------------------
 # template metaprogramming
 - parameter pack
@@ -110,9 +542,12 @@ void foo(Args... args) { // args is a function parameter pack => pack of Values,
         void print() {std::cout << '\n';}
         template<typename T, typename... Args>
         void print(T first, Args... rest) {
-        cout << first << " ";
-        print(rest...);
+            cout << first << " ";
+            print(rest...);
         }
+        // print<int, double, int, char>(1, 2.0, 3, 's') 4 functions created via template instantiation
+        // print(int, double, int, char) && print(double, int, char) && print(int, char) && print(char)
+        // finally, print() is called => hence we needed the base case
         ```
 - C style variadic functions
     ```cpp
@@ -135,8 +570,8 @@ void foo(Args... args) { // args is a function parameter pack => pack of Values,
     printNumbers(3, 10, 20, 30);
     ```
 
-# non-type template parameter pack/ compile-time integers
-- doesnt have to be types, can be compile-time values
+# non-type template parameter pack(NTTP)/ pack of compile-time integers
+- teamplate accepts a list of compile-time constants; template parameters are values (compile-time constants) not types
 - template <int... I> // doesnt take types, takes a list of compile-time integers, each distinct list of ints produces a distinct type
     ```cpp
     template<typename T, int N>
@@ -624,7 +1059,9 @@ normal function definitions in separate .cpp file:
 
 templates:
 - template is not a function, its a recipe for generating a function (when the typename is specified for e.g.)
-- nothing gets compiled until an instantiation happens
+- nothing gets compiled until an instantiation happens => _template instantiation_ happens at compile time i.e. `CountMinSketch<int> cms(...)`
+    - compiler only can perform template instantiation if full template defn exists at that point
+    - _template instantiation_ / _implicit instantiation_ - generating concrete fn from generic c++ template; happens at compile
 - a definition of the template function in a separate .cpp file will not result in a blob (refer to nex point for further expln)
     - i.e. add_order's defn lives in a separate .cpp file (impl.cpp). that file gets compiled on its own. the compiler looks at template<...< void add_order(...){...} but sees no call-site, so it generates 0 code. its skipped over. another file (other.cpp) gets compiled, sees add_order(...) I& resolves it to add_order<std::greater<Price>>, & now requires the defn. but it only sees the declaration without a recipe & hence fails to compile, emitting "unresolved symbol, please find it" error
 - compiler requires 1 of 2 things:
@@ -705,8 +1142,17 @@ if (auto it = m.find(key); it != m.end()) {
 
 # -------------------------------------------------------------------------------------------------
 # std::vector
+- every vector essentially stores just 3 things
+    1. pointer to its heap-allocated buffer
+    2. size
+    3. capacity
 
-# delete
+## std::move(v)
+- when moving a vector to another variabel `Vector<RandomClass> v_new{v_old}`
+    1. the v_new copies the _pointer_, _size_ & _cap_ from v_old
+    2. v_old's pointer is set to `nullptr`
+
+## delete
     auto it = std::find(v.begin(), v.end(), value)
     if (it != v.end()) { v.erase(it); }
 * erase takes everything after the erased pos & shifts it 1 slot left via `memmove`
@@ -1248,7 +1694,7 @@ _false sharing_ - is the issue where 2 threads writing to different variables (i
     that happen to sit on the same cache line. this causes the cache coherence protocol (MESI) to bounce between cores
     => increasing latency of writing data to the cache line
 
-_cache line_ - smallest unit of data that a HW cache can transfer & manage (fixed size block that cores read from / write to)
+_cache line_ - smallest unit of data that a HW cache can transfer & manage (fixed size block that cores read from / write to; typically 64 bytes)
 _MESI protocol_ - HW-level cache coherence protocol used in multi-core processors => it ensures that all processor cores see the same view of data blocks across local caches
     - 4 states: M(Modified), E(exclusive), S(shared), I(invalid)
     => i.e. if cache-line-1 is in state A, core A & core B when wanting to work on cache-line-1, should both see *compatible states*
@@ -1267,11 +1713,17 @@ _cache alignment + padding_ - ensure data chunks never overlap inside the same 6
     => avoid flushing BUT requires more RAM (wasted memory)
 
 # -------------------------------------------------------------------------------------------------
-# CPU Memory
+# CPU Memory (L1, L2, L3 cache)
 
 - the CPU cache consists of only: SRAM(static RAM) L1 L2 & L3 - all on chip
 L1 is for specific processing units on the chip
 L3 is shared between all processing units on the chip
+
+* each core has own private L1 & L2 caches, while L3 is shared among all cores
+    2 ways to bring in MEM for cores to use:
+    - inclusive cache => data must be in L3 (master copy), then L1/L2 caches will bring in data from L3
+    - exclusive cache => data fetched from DRAM goes straight to L1/L2 & bypasses L3. prevents dup + more efficient
+    * this relates to how `std::atomic<T>` does atomic ops without mutex
 
 - On-Chip Storage (Flash/ROM): For microcontrollers (like Arduino) or system-on-a-chip (SoC) hardware, this is non-volatile memory. It permanently stores the device's firmware, operating instructions, and boot code so they aren't lost when the device is powered off.
     => The Flash/ROM chip that holds your computer's BIOS/UEFI firmware is physically located off-chip (on the motherboard), but it is a special case [en.wikipedia.org].
@@ -3572,15 +4024,56 @@ return ans;
 # -------------------------------------------------------------------------------------------------
 # implicit instantiation of undefined template
 ISSUE: encountered the red squibbly error in compilation: "implicit instantiation of undefined template"
-std namespace is defined across many headers, not just 1
-each header adds specific components into std namespace
-i.e. <vector> adds std::vector to std namespace
-templates live in headerse coz the compiler must see the full implementation when generating types
-but if the <vector> template was not included, the std namespace would not know vector exists maybe `template<class T> class vector { ... };` but not the entire definition
+    - this means that the compiler tried to do an _implicit instantiation_ of a template function, but it was undefined & only had the declaration
+    => likely, the dev forgot to include the definition
+context:
+    - std namespace is defined across many headers, not just 1
+    - each header adds specific components into std namespace
+i.e.: <vector> adds std::vector to std namespace
+    - templates live in headers coz the compiler must see the full implementation when generating types
+    - but if the <vector> template was not included, the std namespace would not know vector's definition. it might have `template<class T> class vector { ... };` but not the entire definition
 
 * sometimes there are forward declarations in other header files via `#include <something>` hence it throws the error "implicit instantiation of undefined template"
-
 SOLUTION: #include <vector>
+
+## why cant templates separate declaration & definition like other functions?
+- tempalte isnt real, compilable code until its instantiated for a specific type
+- so full defn must be visible wherever its used => hence defn is written in header files
+    - full defn is needed during compilation
+        => template code not real compilable code
+        => for real fns, after compilation, linker can find the compiled defn in another .cpp file
+        => for template fns, since template defn is not compiled, linker cant find the compiled code for the required symbol
+    * if defn in .cpp file, other files that include just the header will not be able to do implicit instantiation
+    => then during linking, no compiled definition for that function can be found => *implicit instantiation of undefined template error*
+
+## explicit instantiations: separating template function declarations & definitions
+benefits:
+    - cleaner separation (header + separate .cpp for defn)
+    - faster incremental compiles => only need to recompile that 1 .cpp file instead of multiple .cpp files that include the header
+cons:
+    - hidden test, s.t. u didnt include an explicit instantiation for a type u used
+
+- without explicit instantiation
+    - i.e. `count_min_sketch.cpp` has `Insert`'s defn but no template class CountMin
+    - compiler processes `count_min_sketch.cpp`, template defn is seen, but nothing uses it for any specific type within the same file
+    - compiler doesnt generate any compiled code, just rmbs blueprint
+    - NO `CountMinSketch<int>::Insert` machine code is produced in `count_min_sketch.o` since nth asks for the `int` version
+
+    - when compiler process another `.cpp` file i.e. `test.cpp`, it only `#includes` the header
+    - this only contains declaration, so it'll emit a call to a symbol named `CountMinSketch<int>::insert`
+    - and figure out where its actual code lives later at link time
+    - at link time, linker has `test.o` and `count_min_sketch.o`. since compiler never genereated `CountMinSketch<int>::Insert` symbol,  it cant match taht symbol
+- with explivit instantiation
+    - count_min_sketch.cpp generates full definitions for `template class CountMinSketch<int>`
+    - real code generated
+
+example:
+```cpp
+template class CountMinSketch<int>
+```
+- CountMinSketch<int> min_sketch = CountMinSketch<int>(); => creating an obj; runtime behavior; not what we intend
+- `template class CountMinSketch<type>`=> compile-time-only concept, specific to templates; generates compiled machine code with no obj created
+    - technically this is called during `CountMinSketch<int> x;` => its just implicitly written & executed
 
 # -------------------------------------------------------------------------------------------------
 # name shadowing (this keyword)

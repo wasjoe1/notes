@@ -476,3 +476,12 @@ new method 1: (symlink)
 	// std::vector<int> myVector(myList.begin(), myList.end()); // this is actl safe because compiler sees that myList.begin() is a member/ variable call (accessing a member/ variable for values)
 	```
 
+
+# -------------------------------------------------------------------------------------------------
+# NFS server
+- NFS server - host machine sharing the folder over the network
+- NFS export - directory on the server configured in `/etc/exports` to be shared
+- mount point - empty local dir on client machines (i.e. `/mnt/nfs`, `~/shared`)
+	- NFS mount - action connection (mounted path is also called "NFS mount")
+
+`sudo mount -t nfs 192.168.1.10:/src/data /mnt/shared`

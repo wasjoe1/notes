@@ -66,6 +66,7 @@ _allocation_ - process of reserving storage for an object's use; MEM allocated f
     ```
 - initializations
     - 5 common forms of initialization
+        default, copy, direct, list/ brace, value
         ```cpp
         int a; // default initialization (no initializer) => MEM still allocated but garbage value init-ed
         // traditional initialization
