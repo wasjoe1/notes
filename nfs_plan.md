@@ -651,6 +651,44 @@ Containers are often removed + recreated (e.g. to update them), so data worth ke
 The VM version of a bind mount: passes a Mac folder into the VM. /Volumes/nfs could be shared this way,
 but it's an extra layer that can be slower + cause permission problems. Mounting directly in the VM (7.5) is simpler.
 
+# VM (guest OS) vs dual boot
+
+Both let me use a 2nd OS on 1 machine. Difference: does the 2nd OS run ON TOP of the first, or INSTEAD of it?
+
+**VM = guest OS running inside the host OS**, both at the same time:
+```
+Guest OS (Ubuntu)
+  └── hypervisor (VMware Fusion)   ← gives the guest virtual CPU, RAM, disk, network card
+        └── Host OS (macOS)
+              └── hardware
+```
+
+**Dual boot = 2 OSes installed side by side**, only 1 runs at a time (chosen at boot):
+```
+Windows   OR   Linux
+      └── hardware
+```
+
+| | VM | Dual boot |
+|---|---|---|
+| Run both at once? | yes | no, reboot to switch |
+| Hardware access | mostly virtual, through the hypervisor | direct |
+| Speed | some overhead (3D graphics suffer most) | full speed |
+| RAM | shared with the host | the running OS gets all of it |
+| Disk | a file on the host's disk | its own partition |
+| Undo a mistake | roll back to a snapshot | no built-in equivalent, need backups |
+| Setup risk | low, the host's partitions aren't touched | higher, repartitioning can lose data |
+| Remove it | delete the VM | delete partitions + fix the bootloader |
+| Kernel | its own | its own |
+| Mounting NFS | does it itself | does it itself |
+| My example | Ubuntu in VMware Fusion on the Mac | Windows + Linux PC (see `CS_fundamentals/OS/bootup.md`) |
+
+- same for NFS: either way it's a full OS with its own kernel + NFS client, so the mount steps are the same (6.4). Only a container is different
+- each OS needs its own setup: mounting in one doesn't mount it in the other
+- a server should stay on 1 OS: on a dual boot machine, booting the other OS takes the NFS share offline
+
+Rule of thumb: need both OSes at once, or just trying things out => VM. Need full speed or direct hardware (GPU, games) => dual boot.
+
 # Docker storage: writable layer vs volume vs bind mount
 
 A container = 2 things stacked:
@@ -924,3 +962,53 @@ Fix: DON'T run git from the Mac on repos in ~/nfs. Run it on the server instead 
 - or `ssh joe@100.90.200.53`, then git in `~/Desktop/DEV_GRIND/...`
 - ~/nfs on the Mac = fine for opening/editing files in Finder or Mac apps, just no git
 - `._<file>` next to normal files (e.g. `._nfs_plan.md`) is harmless; add `._*` to `.gitignore` so they're never committed
+
+---
+
+# Troubleshooting: server's ethernet says "connected" but has no internet (2026-12-23)
+
+Symptoms (USB ethernet adapter `enx00e04c4d71c8` plugged in while wifi `wlo1` is also on):
+- `nmcli device status` => both "connected"
+- turn wifi off => internet is gone
+- over ethernet, the router (192.168.1.254) answers pings, but 1.1.1.1 doesn't
+- `ip route show default` => only has a `dev wlo1` line, nothing for ethernet
+
+Cause:
+- no default route on ethernet = the laptop doesn't know how to get past the router through it, so all internet traffic was using wifi
+- why the route was missing (likely, the logs don't say it directly): a false IP conflict with itself
+  - wifi + ethernet are on the same network (192.168.1.0/24)
+  - ethernet gets 192.168.1.51 => NetworkManager asks the network "is anyone using this IP?" (ARP)
+  - Linux lets ANY network card answer for ANY IP the machine has (`arp_ignore=0`) => the wifi card answers "yes, me"
+  - log: `conflict detected for IP address 192.168.1.51 with host 80:91:33:A1:DC:CF` <= that's `wlo1`'s own MAC address
+- the cable, adapter + router port were fine
+
+Fix (worked): reconnect ethernet
+```bash
+nmcli device disconnect enx00e04c4d71c8; nmcli device connect enx00e04c4d71c8   # [NO sudo]
+ip route show default    # ✅ has a `dev enx00e04c4d71c8 ... metric 100` line (lower metric wins, wifi = 600)
+ip route get 1.1.1.1     # ✅ says `dev enx00e04c4d71c8`
+```
+- can come back after replugging the adapter, toggling wifi or a reboot
+
+Prevent it (NOT applied or tested yet): make each card answer only for its own IP
+```bash
+printf 'net.ipv4.conf.all.arp_ignore=1\nnet.ipv4.conf.all.arp_announce=2\n' | sudo tee /etc/sysctl.d/90-arp.conf
+sudo sysctl --system
+```
+- then reconnect ethernet once
+- undo: `sudo rm /etc/sysctl.d/90-arp.conf`, then reboot
+- or just keep wifi off while ethernet is plugged in
+
+What it means for NFS:
+- the server has a different home IP per card: wifi = 192.168.1.231, ethernet = 192.168.1.51
+  => with wifi off, anything that uses 192.168.1.231 (mounts, ssh) stops working
+- use the Tailscale address 100.90.200.53 instead, it stays the same on both
+- for a fixed home IP on ethernet, add a 2nd DHCP reservation in the router for the adapter's MAC `00:e0:4c:4d:71:c8` (7.1 only reserves the wifi one)
+
+Speed, measured on the server (50MB download, 3 runs each):
+
+| | Ethernet | Wifi (5 GHz) |
+|---|---|---|
+| Download | 465-796 Mbps | 273-374 Mbps |
+| Ping to router | 1.0 ms | 5.3 ms |
+| Ping to 1.1.1.1 | 3.1 ms | 12.9 ms |
