@@ -840,3 +840,87 @@ If it fails:
 - files hang or show lock errors => add `locallocks` to the fstab options + `sudo automount -cv`
 - `ls ~/nfs` is empty with no NFS line in `mount` => `cat /etc/fstab` to check the line, then `sudo automount -cv`
 - undo: `sudo nano /etc/fstab`, delete the line, then `sudo automount -cv`
+
+# Troubleshooting: git breaks when run FROM THE MAC on a repo in ~/nfs
+
+Happened on 2026-12-23, running git on the Mac in `~/nfs/workspace/DEV_GRIND/notes` (Step 8 mount).
+2 separate problems, with 2 different causes.
+
+## Problem 1: `fatal: detected dubious ownership in repository`
+
+```
+fatal: detected dubious ownership in repository at '/Users/joe/nfs/workspace/DEV_GRIND/notes'
+```
+- `ls -l ~/nfs` shows every file as owned by `1000 1000`, not `joe`
+- my UIDs: server = 1000, Ubuntu VM = 1000, Mac = **501** => only the Mac doesn't match
+
+Why `all_squash` doesn't fix it:
+- squashing happens on the SERVER: every request from the Mac is treated as UID 1000 => read/write works, new files are owned by joe ✅
+- on the Mac, my processes (shell, git) still run as 501. Squashing doesn't change my local UID
+- the server reports each file's real owner (1000) => the Mac shows `1000` (it has no user with that UID)
+- git's ownership check runs ON THE MAC: repo owner 1000 ≠ my UID 501 => refuses
+  - it protects against running another user's git hooks + config
+
+| Check | Done by | Sees me as | Result |
+|---|---|---|---|
+| can I read/write the file? | server | 1000 (squashed) | allowed ✅ |
+| who owns the file (`ls -l`)? | server reports, Mac shows | owner = 1000 | shows `1000` |
+| is this repo mine? (git) | Mac | me = 501 vs owner = 1000 | dubious ownership ❌ |
+
+Why my company's NFS mount doesn't have this:
+- a central user directory (LDAP / Active Directory) => same UID on every machine
+- file owner = my UID everywhere, no `all_squash` needed, usually Linux clients (=> no `._` files either)
+
+Fix (on the Mac; safe since I'm the only user):
+`git config --global --add safe.directory '/Users/joe/nfs/*'`
+- `/*` = trust every repo under ~/nfs (needs a recent git; older git = one line per repo)
+- 1-time bypass without changing config: `git -c safe.directory='*' status`
+- check it: `git config --global --get-all safe.directory` => `/Users/joe/nfs/*`
+
+What `safe.directory` means = "I trust these repos, even though their owner isn't me":
+- only MY trust: it's in my `~/.gitconfig`, so it only affects git run by me (UID 501) on this Mac. Other users on the Mac are still blocked
+- only skips git's "is the owner me?" check. It does NOT change who can read/write the files: the server still decides that (`/etc/exports` + `all_squash`)
+- what the check protects against: a repo's `.git/config` + `.git/hooks/` can make git run programs
+  => if someone else owns the repo, they could plant a hook that runs AS ME on my next `git status`
+- safe here: the owner (UID 1000) is my own Linux user + nobody else writes to the share
+- would be UNSAFE if other people could write to the share
+
+Not worth it:
+- making the UIDs match (Linux joe => 501 or Mac => 1000): every file has to be re-owned, and Ubuntu's login screen hides users with UID < 1000
+- NFSv4 ID mapping (match by user NAME instead of number, like a company does): settings on both sides, and macOS NFSv4 is flaky
+
+## Problem 2: `._` files inside `.git` => `non-monotonic index`, "would be overwritten"
+
+```
+error: non-monotonic index .git/objects/pack/._pack-f1c30c6ea42926c593d89d453f267d0b0afef3d8.idx
+error: Your local changes to the following files would be overwritten by checkout:
+	nfs_plan.md
+error: could not detach HEAD
+```
+- the 2nd error came even though `nfs_plan.md` was byte-for-byte the same as the commit
+
+Cause:
+- macOS gives files extended attributes (xattrs), e.g. `com.apple.provenance` (see them: `ls -l@ <file>`)
+- NFSv3 can't store xattrs => macOS writes them into a separate **AppleDouble** file `._<name>` next to the file
+  - starts with the bytes `00051607` (check: `xxd -l 4 -p <file>`)
+- git on the Mac writes lots of files into `.git` => a `._` copy appears next to each of them:
+  - `objects/pack/._pack-*.idx` => git reads it as a real pack index => `non-monotonic index`
+  - `refs/heads/._master` => git sees a branch named `._master`
+  - `._index` => git's index (list of tracked files) gets confused => false "would be overwritten"
+- has nothing to do with UIDs, so Problem 1's fix doesn't help here
+- also slow: my commit started git's automatic repack (`git maintenance`) of a 130MB pack over NFS => took minutes
+
+Clean up (only deletes AppleDouble files, checked by their first 4 bytes):
+```bash
+cd ~/nfs/workspace/DEV_GRIND/notes/.git
+find . -name '._*' -type f | while read -r f; do
+  [ "$(xxd -l 4 -p "$f")" = "00051607" ] && rm -f "$f" && echo "removed $f"
+done
+```
+- they come back every time git on the Mac writes into `.git`, so cleaning up isn't a fix
+
+Fix: DON'T run git from the Mac on repos in ~/nfs. Run it on the server instead (its own disk => no `._` files, fast):
+- VS Code Remote-SSH to `joe@100.90.200.53` => edit, build + run git directly on the server
+- or `ssh joe@100.90.200.53`, then git in `~/Desktop/DEV_GRIND/...`
+- ~/nfs on the Mac = fine for opening/editing files in Finder or Mac apps, just no git
+- `._<file>` next to normal files (e.g. `._nfs_plan.md`) is harmless; add `._*` to `.gitignore` so they're never committed
